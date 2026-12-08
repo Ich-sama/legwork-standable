@@ -1,0 +1,21 @@
+#!/bin/bash
+# Legwork Standable: Standable full-body tracking for VRChat on WiVRn, without SteamVR.
+# Starts everything; close this window (or Ctrl+C) to stop it all.
+# Launching it again while it runs just reopens Standable's window.
+here="$(dirname "$(readlink -f "$0")")"
+cd "$here" || exit 1
+if python3 standable_bridge.py --window 2>/dev/null; then
+	echo "Already running: reopening Standable's window."
+	sleep 3
+	exit 0
+fi
+printf '\033]0;Legwork Standable\007'
+echo "Legwork Standable - close this window to stop."
+echo
+python3 standable_bridge.py "$@"
+status=$?
+if [ $status -ne 0 ] && [ -t 0 ]; then
+	echo
+	read -r -p "Press Enter to close this window." _
+fi
+exit $status

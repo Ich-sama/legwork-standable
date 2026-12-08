@@ -1,0 +1,6 @@
+# built by make / install.sh
+app/xr/legwork-xr
+app/bridge/host/standable-host
+app/bridge/fakevr/
+__pycache__/
+*.pyc
