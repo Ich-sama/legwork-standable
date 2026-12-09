@@ -117,6 +117,12 @@ Ctrl+C stops it.
   it within a few seconds; you may see the body pause briefly.
 - Don't run SteamVR at the same time.
 - If VRChat shows two sets of trackers, another OSC tracking app is running too.
+- **Auto-calibration in VRChat** (Standable presses VRChat's calibrate for you): press
+  **Set Recommended VRChat Settings** in Standable once. Standable and VRChat run in separate
+  Proton prefixes, so that button saves the settings where VRChat can't see them; Legwork
+  Standable copies them into VRChat's prefix the next time VRChat isn't running (a backup is kept
+  as `user.reg.before-legwork` there), and links VRChat's log folder so Standable can follow the
+  calibration. Then restart VRChat. With these settings, one trigger calibrates in VRChat.
 
 ## Troubleshooting
 

@@ -228,6 +228,127 @@ def bridge_pid():
         return None
 
 
+# ----------------------------------------------------------------------------- VRChat auto-calibration
+# Standable's auto-calibration reads VRChat's log (%UserProfile%\AppData\LocalLow\VRChat\VRChat)
+# and needs VRChat's IK debug logging and one-handed calibration on. Under Proton, Standable and
+# VRChat have separate Wine prefixes: Standable looks for the log in its own prefix, and its
+# "Set Recommended VRChat Settings" button writes into its own prefix's registry. Bridge both.
+
+VRCHAT_APPID = "438100"
+VRC_KEY = "[Software\\\\VRChat\\\\VRChat]"
+LOCALLOW = Path("drive_c/users/steamuser/AppData/LocalLow/VRChat")
+
+
+def vrchat_compat():
+    for lib in library_dirs(STEAM):
+        c = lib / "steamapps/compatdata" / VRCHAT_APPID
+        if (c / "pfx/user.reg").exists():
+            return c
+    return None
+
+
+def reg_values(text):
+    """-> {name: line} for the values under VRChat's key in a Wine user.reg."""
+    out, inside = {}, False
+    for line in text.splitlines():
+        if line.startswith("["):
+            inside = line.split(" ")[0] == VRC_KEY
+        elif inside and line.startswith('"') and "=" in line:
+            out[line.split("=", 1)[0]] = line
+    return out
+
+
+def prefix_busy(compat):
+    """Anything (VRChat, its wineserver) still running in this prefix? It would overwrite user.reg."""
+    want = (f"STEAM_COMPAT_DATA_PATH={compat}".encode(), f"WINEPREFIX={compat / 'pfx'}".encode())
+    for d in Path("/proc").glob("[0-9]*"):
+        try:
+            env = (d / "environ").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if any(w in env or (w + b"/") in env for w in want):
+            return True
+    return False
+
+
+def link_vrchat_logs(vrc):
+    mine, theirs = COMPAT / "pfx" / LOCALLOW, vrc / "pfx" / LOCALLOW
+    if not theirs.is_dir() or mine.is_symlink() and mine.exists():
+        return
+    try:
+        if mine.is_symlink():          # broken link
+            mine.unlink()
+        elif mine.exists():
+            if any(mine.rglob("*")):   # Standable's prefix has its own VRChat folder: leave it
+                return
+            shutil.rmtree(mine)
+        mine.parent.mkdir(parents=True, exist_ok=True)
+        mine.symlink_to(theirs)
+        log("linked VRChat's log folder into Standable's prefix (for auto-calibration)")
+    except OSError as e:
+        log(f"couldn't link VRChat's log folder for auto-calibration: {e}")
+
+
+def sync_vrchat_settings(vrc):
+    """Copy the settings Standable's "Set Recommended VRChat Settings" wrote into VRChat's prefix.
+    Returns True when nothing is left to do."""
+    try:
+        want = reg_values((COMPAT / "pfx/user.reg").read_text(errors="replace"))
+        reg = vrc / "pfx/user.reg"
+        text = reg.read_text(errors="replace")
+    except OSError:
+        return True
+    have = reg_values(text)
+    if not want or not have:           # button never pressed, or VRChat never ran
+        return True
+    todo = {k: v for k, v in want.items() if have.get(k) != v}
+    if not todo:
+        return True
+    if prefix_busy(vrc):
+        return False                   # try again once VRChat has closed
+    lines, inside, done = text.split("\n"), False, set()
+    for i, line in enumerate(lines):
+        if line.startswith("["):
+            inside = line.split(" ")[0] == VRC_KEY
+        elif inside and line.split("=", 1)[0] in todo:
+            lines[i] = todo[line.split("=", 1)[0]]
+            done.add(line.split("=", 1)[0])
+    rest = [v for k, v in todo.items() if k not in done]
+    if rest:
+        at = next(i for i, l in enumerate(lines) if l.split(" ")[0] == VRC_KEY) + 1
+        while at < len(lines) and lines[at].startswith("#"):
+            at += 1
+        lines[at:at] = rest
+    if prefix_busy(vrc):
+        return False
+    backup = reg.with_name("user.reg.before-legwork")
+    if not backup.exists():
+        shutil.copy2(reg, backup)
+    tmp = reg.with_name("user.reg.legwork-tmp")
+    tmp.write_text("\n".join(lines))
+    shutil.copystat(reg, tmp)
+    os.replace(tmp, reg)
+    log("applied Standable's recommended VRChat settings to VRChat ("
+        + ", ".join(k.strip('"').rsplit("_h", 1)[0] for k in todo) + ")")
+    return True
+
+
+def vrchat_autocal_loop():
+    vrc = vrchat_compat()
+    if not vrc or not (COMPAT / "pfx").is_dir():
+        return
+    link_vrchat_logs(vrc)
+    waiting = False
+    while True:
+        if sync_vrchat_settings(vrc):
+            waiting = False
+        elif not waiting:
+            waiting = True
+            log("Standable's recommended VRChat settings aren't in VRChat yet; "
+                "they'll be applied after VRChat closes (needed for auto-calibration)")
+        time.sleep(30)
+
+
 def undo():
     for name, dst in (("openvrpaths.vrpath.orig", VRPATH), ("steamvr.vrsettings.orig", VRSETTINGS)):
         if (BACKUP / name).exists():
@@ -621,6 +742,7 @@ class Bridge:
             threading.Thread(target=target, daemon=True).start()
         if USE_STEAMVR:
             self.start_steamvr()
+        threading.Thread(target=vrchat_autocal_loop, daemon=True).start()
         if "--no-standable" not in sys.argv:
             threading.Thread(target=self.start_standable, daemon=True).start()
             threading.Thread(target=self.watch_standable, daemon=True).start()
