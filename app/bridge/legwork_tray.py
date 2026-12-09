@@ -10,29 +10,36 @@ Starting it again while it runs just brings its window back.
 import json
 import os
 import signal
+import shutil
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap, QTextCursor
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSystemTrayIcon,
-                               QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFrame, QGridLayout, QHBoxLayout,
+                               QLabel, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QRadioButton,
+                               QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 HERE = Path(__file__).resolve().parent
 BRIDGE = HERE / "standable_bridge.py"
+TRACKER_SERVER = HERE / "wivrn_trackers.py"
 LAUNCHER = HERE / "legwork-standable"
 APP_NAME = "Legwork Standable"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "legwork"
 SETTINGS_FILE = CONFIG / "tray.json"
 AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "autostart/legwork-standable.desktop"
 LOGDIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "legwork"
-PIDFILE = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "legwork-standable-bridge.pid"
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
+PIDFILE = RUNTIME / "legwork-standable-bridge.pid"
+TRACKER_PID = RUNTIME / "legwork-trackers.pid"
+TRACKER_STATUS = RUNTIME / "legwork-trackers.json"
 SOCKET_NAME = f"legwork-standable-tray-{os.getuid()}"
 
-DEFAULTS = {"start_hidden": False, "open_standable": True, "notify": True, "auto_restart": True,
+DEFAULTS = {"output": "osc", "start_hidden": False, "open_standable": True, "notify": True, "auto_restart": True,
             "told_tray": False}
 
 GREEN, AMBER, RED, GREY = "#3fb950", "#d29922", "#f85149", "#8b949e"
@@ -71,6 +78,78 @@ def badge(base, color):
     p.drawEllipse(38, 38, 24, 24)
     p.end()
     return QIcon(pm)
+
+
+def pid_alive(pidfile):
+    try:
+        pid = int(pidfile.read_text().strip())
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+def tracker_status():
+    """The tracker server's status, or None if it isn't running."""
+    if not pid_alive(TRACKER_PID):
+        return None
+    try:
+        st = json.loads(TRACKER_STATUS.read_text())
+        return st if time.time() - st.get("time", 0) < 5 else {}
+    except (OSError, ValueError):
+        return {}
+
+
+class WiVRn:
+    """Restart WiVRn's server / drop the headset connection, for whichever WiVRn is in use."""
+    FLATPAK = "io.github.wivrn.wivrn"
+
+    @staticmethod
+    def flatpak():
+        sys.path.insert(0, str(HERE))
+        from wivrn_trackers import native_wivrn
+        return not native_wivrn() and shutil.which("flatpak") is not None
+
+    @classmethod
+    def cmd(cls, tool):
+        return ["flatpak", "run", f"--command={tool}", cls.FLATPAK] if cls.flatpak() else [tool]
+
+    @staticmethod
+    def running():
+        return subprocess.run(["pgrep", "-x", "wivrn-server"], capture_output=True).returncode == 0
+
+    @classmethod
+    def wait(cls, up, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            if cls.running() == up:
+                return True
+            time.sleep(0.5)
+        return cls.running() == up
+
+    @classmethod
+    def restart(cls, say):
+        if cls.running():
+            say("Stopping WiVRn...")
+            subprocess.run(cls.cmd("wivrnctl") + ["stop-server"], capture_output=True, timeout=20)
+            if not cls.wait(False, 15):
+                subprocess.run(["pkill", "-TERM", "-x", "wivrn-server"], capture_output=True)
+                if not cls.wait(False, 8):
+                    say("WiVRn didn't stop; close it from its window.")
+                    return
+        LOGDIR.mkdir(parents=True, exist_ok=True)
+        with open(LOGDIR / "wivrn-server.log", "w") as logf:
+            subprocess.Popen(cls.cmd("wivrn-server"), stdout=logf, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+        if cls.wait(True, 20):
+            say("WiVRn restarted. In the headset, press Connect in WiVRn, then start VRChat.")
+        else:
+            say(f"WiVRn didn't start again; see {LOGDIR / 'wivrn-server.log'} or start it from its window.")
+
+
+class Relay(QObject):
+    """Carries messages from worker threads to the UI thread."""
+    message = Signal(str)
 
 
 def other_bridge():
@@ -128,15 +207,32 @@ class Window(QWidget):
         grid = QGridLayout()
         self.rows = {}
         for i, (key, label) in enumerate((("wivrn", "Headset (WiVRn)"), ("solver", "Body solver"),
-                                          ("standable", "Standable window"), ("vrchat", "Trackers to VRChat"))):
+                                          ("standable", "Standable window"), ("link", "Tracker link in WiVRn"),
+                                          ("vrchat", "Trackers to VRChat"))):
             d, name, val = Dot(), QLabel(label), QLabel("-")
             val.setStyleSheet(f"color:{GREY}")
             grid.addWidget(d, i, 0)
             grid.addWidget(name, i, 1)
             grid.addWidget(val, i, 2, Qt.AlignRight)
-            self.rows[key] = (d, val)
+            self.rows[key] = (d, val, name)
         grid.setColumnStretch(1, 1)
         sl.addLayout(grid)
+        self.link_hint = QLabel("WiVRn only picks up the trackers when it starts a new session: "
+                                "restart WiVRn, press Connect in the headset, then start VRChat.")
+        self.link_hint.setWordWrap(True)
+        self.link_hint.setStyleSheet(f"color:{AMBER}")
+        self.link_box = QFrame()
+        lb = QVBoxLayout(self.link_box)
+        lb.setContentsMargins(0, 0, 0, 0)
+        lb.addWidget(self.link_hint)
+        lbb = QHBoxLayout()
+        b_rs = QPushButton("Restart WiVRn")
+        b_rs.setToolTip("Stops and starts WiVRn's server; press Connect in the headset afterwards.")
+        b_rs.clicked.connect(app.restart_wivrn)
+        lbb.addWidget(b_rs)
+        lb.addLayout(lbb)
+        self.link_box.hide()
+        sl.addWidget(self.link_box)
         self.conflict = QFrame()
         cl = QVBoxLayout(self.conflict)
         cl.setContentsMargins(0, 8, 0, 0)
@@ -171,6 +267,23 @@ class Window(QWidget):
         se = QWidget()
         el = QVBoxLayout(se)
         s = app.settings
+        el.addWidget(QLabel("Send the trackers to VRChat as:"))
+        self.r_osc = QRadioButton("OSC trackers (VRChat's OSC)")
+        self.r_osc.setToolTip("Works without anything else. VRChat needs OSC enabled.")
+        self.r_trk = QRadioButton("SteamVR-style trackers (through WiVRn)")
+        self.r_trk.setToolTip("Real tracker devices, like Vive trackers: work in any SteamVR game on "
+                              "xrizer/OpenComposite, not only VRChat. Needs a WiVRn restart (one button) after "
+                              "switching. Standable can still be restarted any time.")
+        group = QButtonGroup(self)
+        for r in (self.r_osc, self.r_trk):
+            group.addButton(r)
+            r.setStyleSheet("margin-left:12px")
+            el.addWidget(r)
+        (self.r_trk if s["output"] == "trackers" else self.r_osc).setChecked(True)
+        self.r_trk.toggled.connect(lambda on: app.set_output("trackers" if on else "osc"))
+        line0 = QFrame()
+        line0.setFrameShape(QFrame.HLine)
+        el.addWidget(line0)
         self.c_login = QCheckBox("Start when I log in")
         self.c_login.setChecked(AUTOSTART.exists())
         self.c_login.toggled.connect(app.set_autostart)
@@ -192,6 +305,8 @@ class Window(QWidget):
                  "Restarts only Standable's solver (fixes a frozen body). Takes ~15 s."),
                 ("Restart everything", app.restart_bridge,
                  "Stops and starts the whole bridge, including Standable's window."),
+                ("Restart WiVRn", app.restart_wivrn,
+                 "Stops and starts WiVRn's server; press Connect in the headset afterwards. Closes VRChat."),
                 ("Open log folder", app.open_logs, str(LOGDIR))):
             b = QPushButton(text)
             b.setToolTip(tip)
@@ -241,6 +356,9 @@ class TrayApp:
         self.last_err = ""
         self.overall = None
 
+        self.relay = Relay()
+        self.relay.message.connect(self.wivrn_message)
+        self.wivrn_busy = False
         self.win = Window(self)
         self.tray = QSystemTrayIcon(self.icon)
         self.tray.setToolTip(APP_NAME)
@@ -251,7 +369,8 @@ class TrayApp:
         menu.addSeparator()
         for text, slot in (("Show window", self.show_window), ("Open Standable", self.open_standable),
                            ("Restart body solver", self.restart_solver),
-                           ("Restart everything", self.restart_bridge)):
+                           ("Restart everything", self.restart_bridge),
+                           ("Restart WiVRn", self.restart_wivrn)):
             a = menu.addAction(text)
             a.triggered.connect(slot)
         self.m_toggle = menu.addAction("Stop")
@@ -301,6 +420,9 @@ class TrayApp:
         p.readyReadStandardOutput.connect(self.on_output)
         p.finished.connect(self.on_finished)
         args = [str(BRIDGE), "--status"]
+        if self.settings["output"] == "trackers":
+            self.ensure_tracker_server()
+            args.append("--trackers")
         if not self.settings["open_standable"]:
             args.append("--no-standable")
         self.proc = p
@@ -427,6 +549,75 @@ class TrayApp:
         PIDFILE.unlink(missing_ok=True)
         QTimer.singleShot(1500, self.start)
 
+    def ensure_tracker_server(self):
+        """The tracker server runs on its own (survives bridge restarts and even this app
+        restarting): WiVRn connects to it once per headset connection."""
+        if pid_alive(TRACKER_PID):
+            return
+        LOGDIR.mkdir(parents=True, exist_ok=True)
+        with open(LOGDIR / "trackers.log", "a") as logf:
+            subprocess.Popen([sys.executable, str(TRACKER_SERVER)], stdout=logf, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, cwd=str(HERE), start_new_session=True)
+        self.append("started the tracker link for WiVRn")
+        self.server_started = time.time()
+
+    def stop_tracker_server(self):
+        pid = pid_alive(TRACKER_PID)
+        if pid:
+            os.kill(pid, signal.SIGTERM)
+            self.append("stopped the tracker link for WiVRn")
+
+    def set_output(self, mode):
+        if mode == self.settings["output"]:
+            return
+        self.set_setting("output", mode)
+        self.append(f"--- trackers now go to VRChat as {'SteamVR-style trackers' if mode == 'trackers' else 'OSC'} ---")
+        if mode == "trackers":
+            self.ensure_tracker_server()
+            QMessageBox.information(
+                self.win, APP_NAME,
+                "SteamVR-style trackers are on.\n\nWiVRn only picks them up when it starts a new session "
+                "(just reconnecting the headset isn't enough), so once now: press Restart WiVRn (in the "
+                "window or tray menu), press Connect in the headset, then start VRChat.\n\nAfter that, Standable and its solver can be restarted any time without "
+                "touching WiVRn or VRChat. Keep Legwork Standable running (in the tray) while you play."
+                "\n\nIn VRChat you can turn OSC trackers off; calibrate FBT as usual.")
+        else:
+            self.stop_tracker_server()
+        if self.proc:
+            self.restart_bridge()
+
+    def confirm(self, text):
+        box = QMessageBox(QMessageBox.Question, APP_NAME, text, QMessageBox.Yes | QMessageBox.Cancel, self.win)
+        box.setDefaultButton(QMessageBox.Yes)
+        return box.exec() == QMessageBox.Yes
+
+    def wivrn_action(self, what, question):
+        if self.wivrn_busy:
+            self.notify(APP_NAME, "Already working on WiVRn; give it a moment.")
+            return
+        if not self.confirm(question):
+            return
+        if self.settings["output"] == "trackers":
+            self.ensure_tracker_server()  # must be up before the headset connects
+        self.wivrn_busy = True
+
+        def work():
+            try:
+                what(self.relay.message.emit)
+            except (OSError, subprocess.SubprocessError) as e:
+                self.relay.message.emit(f"WiVRn: {e}")
+            finally:
+                self.wivrn_busy = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def restart_wivrn(self):
+        self.wivrn_action(WiVRn.restart, "Restart WiVRn?\n\nThis closes VRChat and anything else running "
+                          "in VR. When it's back, press Connect in the headset.")
+
+    def wivrn_message(self, text):
+        self.append(text)
+        self.notify("WiVRn", text)
+
     def open_logs(self):
         LOGDIR.mkdir(parents=True, exist_ok=True)
         QProcess.startDetached("xdg-open", [str(LOGDIR)])
@@ -481,7 +672,7 @@ class TrayApp:
         self.quitting = True
         self.win.hide()
         self.tray.setToolTip(APP_NAME + ": stopping...")
-        self.stop(then=self.qapp.quit)
+        self.stop(then=lambda: (self.stop_tracker_server(), self.qapp.quit()))
 
     def append(self, line):
         self.win.log.appendPlainText(line)
@@ -496,13 +687,29 @@ class TrayApp:
         rows = w.rows
 
         def row(key, color, text):
-            d, v = rows[key]
+            d, v, _ = rows[key]
             d.set(color)
             v.setText(text)
 
+        trackers_mode = self.settings["output"] == "trackers"
+        for part in rows["link"]:
+            part.setVisible(trackers_mode)
+        link = tracker_status() if trackers_mode else None
+        link_ok = bool(link and link.get("wivrn"))
+        w.link_box.setVisible(trackers_mode and link is not None and not link_ok
+                              and time.time() - getattr(self, "server_started", 0) > 3)
+        if trackers_mode:
+            if link is None:
+                row("link", RED, "not running")
+                if running and not self.stopping:
+                    self.ensure_tracker_server()
+            else:
+                row("link", GREEN if link_ok else AMBER, "connected" if link_ok else "restart WiVRn")
+
         if not running:
             for k in rows:
-                row(k, GREY, "-")
+                if k != "link":
+                    row(k, GREY, "-")
         else:
             row("wivrn", GREEN if s.get("wivrn") else AMBER, "connected" if s.get("wivrn") else "waiting")
             row("solver", GREEN if s.get("solver") else AMBER, "running" if s.get("solver") else "starting")
@@ -511,7 +718,9 @@ class TrayApp:
             else:
                 row("standable", GREY, "off")
             n, rate = len(s.get("trackers", [])), s.get("rate", 0)
-            row("vrchat", GREEN if n else AMBER, f"{n} trackers, {rate}/s" if n else "none")
+            how = "WiVRn" if trackers_mode else "OSC"
+            row("vrchat", GREEN if n and (link_ok or not trackers_mode) else AMBER,
+                f"{n} via {how}, {rate}/s" if n else "none")
 
         if self.stopping:
             summary, color = "Stopping...", AMBER
@@ -528,8 +737,11 @@ class TrayApp:
             summary, color = "Starting Standable's body solver...", AMBER
         elif not s.get("trackers"):
             summary, color = "Waiting for Standable's trackers (turn Standable on in its window).", AMBER
+        elif trackers_mode and not link_ok:
+            summary, color = "Trackers ready; press Restart WiVRn so WiVRn picks them up.", AMBER
         else:
-            summary, color = f"Sending {len(s['trackers'])} trackers to VRChat.", GREEN
+            how = "SteamVR-style trackers" if trackers_mode else "OSC trackers"
+            summary, color = f"Sending {len(s['trackers'])} {how} to VRChat.", GREEN
         w.summary.setText(summary)
         w.b_toggle.setText("Stop" if running else "Start")
         self.m_toggle.setText("Stop" if running else "Start")

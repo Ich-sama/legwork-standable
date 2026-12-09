@@ -15,6 +15,7 @@ Usage:
     python3 standable_bridge.py            run the bridge (no SteamVR)
     python3 standable_bridge.py --window   reopen Standable's window for a running bridge
     python3 standable_bridge.py --status   also print "@status {json}" once a second (for the tray app)
+    python3 standable_bridge.py --trackers send real trackers through WiVRn (wivrn_trackers.py) instead of OSC
     python3 standable_bridge.py --steamvr  run through SteamVR instead
     python3 standable_bridge.py --setup    register the drivers and configure SteamVR (--steamvr only)
     python3 standable_bridge.py --undo     put SteamVR/OpenVR configs back as they were
@@ -122,6 +123,8 @@ VRPATH = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "ope
 VRSETTINGS = STEAM / "config/steamvr.vrsettings"
 BACKUP = HERE / "backup"
 DRIVER_ADDR = ("127.0.0.1", 47290)
+TRACKERS_ADDR = ("127.0.0.1", 47291)  # wivrn_trackers.py
+USE_TRACKERS = "--trackers" in sys.argv
 
 # Standable's tracker serials -> Legwork/OSC names
 NAMES = {"Hips": "hips", "Chest": "chest", "Foot Left": "left_foot", "Foot Right": "right_foot",
@@ -454,6 +457,14 @@ class Bridge:
             pass
         with self.lock:
             self.space, self.head_stage, self.head_time = space, head_stage, time.monotonic()
+        if USE_TRACKERS:
+            self.to_trackers({"h": [*head_stage[0], *head_stage[1]]})
+
+    def to_trackers(self, msg):
+        try:
+            self.sock.sendto(json.dumps(msg).encode(), TRACKERS_ADDR)
+        except OSError:
+            pass
 
     # -- Standable's trackers -> VRChat ------------------------------------------------------
     def host_loop(self):
@@ -555,9 +566,12 @@ class Bridge:
             self.live.add(name)
             if serial not in seen:
                 seen.add(serial)
-                log(f"tracker {serial} -> OSC {L.OSC_INDEX[name]}")
+                log(f"tracker {serial} -> " + ("WiVRn tracker" if USE_TRACKERS else f"OSC {L.OSC_INDEX[name]}"))
         if out:
-            self.osc.send(out, head_stage)
+            if USE_TRACKERS:
+                self.to_trackers({"t": {k: [*v[0], *v[1]] for k, v in out.items()}})
+            else:
+                self.osc.send(out, head_stage)
             self.sent += 1
 
     def status_loop(self):

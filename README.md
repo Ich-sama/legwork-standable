@@ -75,6 +75,25 @@ To remove it: `~/.local/share/legwork-standable/uninstall.sh`
 
 Moving your playspace (e.g. with WayVR) is handled: the trackers stay with you.
 
+### OSC trackers or SteamVR-style trackers
+
+In **Settings**, choose how the trackers reach VRChat:
+
+- **OSC trackers** (default): VRChat's OSC trackers. Enable OSC in VRChat.
+- **SteamVR-style trackers (through WiVRn)**: real tracker devices, like Vive trackers. They
+  appear in any SteamVR game running on xrizer/OpenComposite, not only VRChat. Legwork Standable
+  plays the part of a SlimeVR server, which WiVRn has built-in support for; nothing else to install.
+  - WiVRn only looks for the trackers when it starts a new session, so after switching to this
+    mode (or after quitting and restarting Legwork Standable): press **Restart WiVRn** (in the
+    window or the tray menu), press Connect in the headset, then start VRChat. Just reconnecting
+    the headset isn't enough: WiVRn keeps its session while apps are connected. The status
+    window says when a restart is needed. Restarting WiVRn closes VRChat.
+  - Standable, its body solver and **Restart everything** can be restarted at any time without
+    reconnecting anything: the link to WiVRn runs separately and stays up. While the solver
+    restarts, the trackers follow your head instead of freezing.
+  - Turn VRChat's OSC trackers off if you used them before, so it doesn't get both.
+  - Not for use together with the real SlimeVR server (they use the same connection).
+
 ### Settings
 
 The **Settings** tab of the window has:
