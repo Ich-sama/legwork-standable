@@ -13,6 +13,7 @@ ICONS="$DATA/icons/hicolor/scalable/apps"
 
 missing=()
 command -v python3 >/dev/null || missing+=("python3")
+python3 -c "import PySide6.QtWidgets, PySide6.QtNetwork" 2>/dev/null || missing+=("PySide6 (Qt for Python)")
 if [ "$1" != "--no-build" ]; then
 	command -v make >/dev/null || missing+=("make")
 	command -v g++ >/dev/null || missing+=("g++")
@@ -25,10 +26,11 @@ if [ ${#missing[@]} -gt 0 ]; then
 	echo "Missing: ${missing[*]}"
 	echo
 	echo "Install them with your package manager, for example:"
-	echo "  Arch / Manjaro / CachyOS:  sudo pacman -S --needed base-devel openxr python"
-	echo "  Debian / Ubuntu / Mint:    sudo apt install build-essential pkg-config libopenxr-dev python3"
-	echo "  Fedora:                    sudo dnf install gcc gcc-c++ make pkgconf openxr-devel python3"
-	echo "  openSUSE:                  sudo zypper install gcc gcc-c++ make pkgconf openxr-devel python3"
+	echo "  Arch / Manjaro / CachyOS:  sudo pacman -S --needed base-devel openxr python pyside6"
+	echo "  Debian / Ubuntu / Mint:    sudo apt install build-essential pkg-config libopenxr-dev python3 python3-pyside6.qtwidgets python3-pyside6.qtnetwork"
+	echo "  Fedora:                    sudo dnf install gcc gcc-c++ make pkgconf openxr-devel python3 python3-pyside6"
+	echo "  openSUSE:                  sudo zypper install gcc gcc-c++ make pkgconf openxr-devel python3 python3-PySide6"
+	echo "  (or, on any distro:          pip install --user PySide6)"
 	exit 1
 fi
 
@@ -42,6 +44,11 @@ done
 
 if pgrep -f "legwork-standable/bridge/standable_bridge.py" >/dev/null; then
 	echo "Legwork Standable is running; close its window first, then run this again."
+	exit 1
+fi
+
+if pgrep -f "legwork-standable/bridge/legwork_tray.py" >/dev/null; then
+	echo "Legwork Standable is running; quit it (right-click its tray icon > Quit), then run this again."
 	exit 1
 fi
 
@@ -63,7 +70,7 @@ GenericName=Full-body tracking for VRChat
 Comment=Standable on WiVRn without SteamVR: sends its trackers to VRChat over OSC
 Exec="$DEST/bridge/legwork-standable"
 Icon=legwork-standable
-Terminal=true
+Terminal=false
 Categories=Game;
 Keywords=VR;VRChat;Standable;WiVRn;FBT;OSC;
 EOF

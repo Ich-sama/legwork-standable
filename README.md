@@ -8,6 +8,10 @@ it your headset and controller positions from WiVRn and sends its 8 trackers (hi
 elbows, knees, feet) to VRChat as OSC trackers. VRChat keeps running on WiVRn (via xrizer or
 OpenComposite); SteamVR never starts.
 
+> **This is a 100% AI-made project.** All of the code, scripts and documentation were written by
+> Claude (Anthropic's AI) in Claude Code. The repository owner directed it and tested it, and
+> claims no credit for the work.
+
 > Not affiliated with or endorsed by the developers of Standable. You need your own copy of
 > Standable from Steam. This package contains none of Standable's files; it runs the copy
 > you have installed.
@@ -19,7 +23,7 @@ OpenComposite); SteamVR never starts.
   working through it
 - Steam, with **Standable: Full Body Estimation** installed and started from Steam once
   (so Steam sets up its Proton prefix), and a Proton version (Proton Experimental works)
-- Python 3, and to build: a C/C++ compiler, make, pkg-config and the OpenXR development files
+- Python 3 with PySide6 (Qt), and to build: a C/C++ compiler, make, pkg-config and the OpenXR development files
 
 ## Install
 
@@ -27,10 +31,12 @@ OpenComposite); SteamVR never starts.
 
    | Distro | Command |
    |---|---|
-   | Arch / Manjaro / CachyOS | `sudo pacman -S --needed base-devel openxr python` |
-   | Debian / Ubuntu / Mint | `sudo apt install build-essential pkg-config libopenxr-dev python3` |
-   | Fedora | `sudo dnf install gcc gcc-c++ make pkgconf openxr-devel python3` |
-   | openSUSE | `sudo zypper install gcc gcc-c++ make pkgconf openxr-devel python3` |
+   | Arch / Manjaro / CachyOS | `sudo pacman -S --needed base-devel openxr python pyside6` |
+   | Debian / Ubuntu / Mint | `sudo apt install build-essential pkg-config libopenxr-dev python3 python3-pyside6.qtwidgets python3-pyside6.qtnetwork` |
+   | Fedora | `sudo dnf install gcc gcc-c++ make pkgconf openxr-devel python3 python3-pyside6` |
+   | openSUSE | `sudo zypper install gcc gcc-c++ make pkgconf openxr-devel python3 python3-PySide6` |
+
+   If your distro has no PySide6 package: `pip install --user PySide6`.
 
 2. Get Legwork Standable, either:
    - download `legwork-standable-<version>.tar.gz` from the **Releases** page (right side of the
@@ -59,14 +65,32 @@ To remove it: `~/.local/share/legwork-standable/uninstall.sh`
 ## Use
 
 1. Start WiVRn and connect your headset.
-2. Start **Legwork Standable** from your application menu. A terminal window shows its status;
-   close it to stop everything.
+2. Start **Legwork Standable** from your application menu. A small window opens in the
+   bottom-right corner showing the headset, body solver, Standable window and trackers.
+   Close it and Legwork Standable keeps running in the system tray; click the tray icon to
+   bring the window back, right-click it for Restart, Open Standable and **Quit**.
 3. Standable's window opens on your desktop; set it up and switch it on there as usual. The
-   body tracking also works with that window closed; starting Legwork Standable again while it
-   runs reopens the window.
+   body tracking also works with that window closed; **Open Standable** brings it back.
 4. In VRChat: enable OSC (Action menu > Options > OSC > Enabled), then **Calibrate FBT**.
 
 Moving your playspace (e.g. with WayVR) is handled: the trackers stay with you.
+
+### Settings
+
+The **Settings** tab of the window has:
+
+- **Start when I log in** (it starts hidden in the tray)
+- **Start hidden in the tray**
+- **Open Standable's window when starting**
+- **Restart the bridge if it stops unexpectedly**
+- **Show notifications**
+- **Restart body solver** (fixes a frozen body without closing anything else),
+  **Restart everything**, **Open log folder**
+
+Body settings (height, calibration, and so on) stay in Standable's own window.
+
+No tray (or prefer a terminal)? `legwork-standable --cli` runs it in the terminal as before;
+Ctrl+C stops it.
 
 ## Good to know
 
@@ -83,7 +107,7 @@ Logs are in `~/.local/state/legwork/`:
 - `standable.log`: Standable's window (Proton)
 - `fake-vrclient.log`: what Standable's window asked of the stand-in for SteamVR
 
-Common messages in the terminal window:
+The **Log** tab shows what the bridge is doing. Common messages:
 
 - *waiting for WiVRn...*: start WiVRn and connect the headset.
 - *UDP port 47290 is in use*: SteamVR (or a second copy) is running; close it.
@@ -112,3 +136,8 @@ sell, no credit needed.
 
 The one exception is `app/bridge/host/include/openvr*.h`: those are Valve's OpenVR headers,
 under the BSD 3-clause license in `licenses/OpenVR-LICENSE.txt` (keep that notice with them).
+
+## Contributors
+
+- **Claude** (Anthropic), via Claude Code: wrote all of it
+- **Ich-sama**: idea, direction and testing

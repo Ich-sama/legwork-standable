@@ -1,9 +1,14 @@
 #!/bin/bash
 # Legwork Standable: Standable full-body tracking for VRChat on WiVRn, without SteamVR.
-# Starts everything; close this window (or Ctrl+C) to stop it all.
-# Launching it again while it runs just reopens Standable's window.
+#   legwork-standable            the tray app (closing its window keeps it running in the tray)
+#   legwork-standable --hidden   the tray app, starting in the tray only
+#   legwork-standable --cli      the old way: in this terminal; Ctrl+C or close it to stop
 here="$(dirname "$(readlink -f "$0")")"
 cd "$here" || exit 1
+if [ "$1" != "--cli" ] && python3 -c "import PySide6.QtWidgets" 2>/dev/null; then
+	exec python3 legwork_tray.py "$@"
+fi
+[ "$1" = "--cli" ] && shift
 if python3 standable_bridge.py --window 2>/dev/null; then
 	echo "Already running: reopening Standable's window."
 	sleep 3

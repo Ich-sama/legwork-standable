@@ -14,6 +14,7 @@ With --steamvr (the old way):
 Usage:
     python3 standable_bridge.py            run the bridge (no SteamVR)
     python3 standable_bridge.py --window   reopen Standable's window for a running bridge
+    python3 standable_bridge.py --status   also print "@status {json}" once a second (for the tray app)
     python3 standable_bridge.py --steamvr  run through SteamVR instead
     python3 standable_bridge.py --setup    register the drivers and configure SteamVR (--steamvr only)
     python3 standable_bridge.py --undo     put SteamVR/OpenVR configs back as they were
@@ -248,6 +249,7 @@ class Bridge:
         self.runtime = read_json(VRPATH, {}).get("runtime", [])  # what VRChat uses (xrizer)
         self.host_up = False
         self.host_proc = None
+        self.live = set()  # OSC tracker names forwarded since the last status line
         self.xr_proc = None
 
     log = staticmethod(log)
@@ -550,12 +552,31 @@ class Bridge:
                 continue
             p = t["pose"]
             out[name] = L.pose_mul(back, ((p[0], p[1], p[2]), L.qnorm(tuple(p[3:7]))))
+            self.live.add(name)
             if serial not in seen:
                 seen.add(serial)
                 log(f"tracker {serial} -> OSC {L.OSC_INDEX[name]}")
         if out:
             self.osc.send(out, head_stage)
             self.sent += 1
+
+    def status_loop(self):
+        """Machine-readable state for the tray app, once a second."""
+        last, last_t = self.sent, time.monotonic()
+        while self.running:
+            time.sleep(1)
+            now = time.monotonic()
+            with self.lock:
+                head = now - self.head_time < 1.0
+            live, self.live = self.live, set()
+            st = {"wivrn": head, "solver": self.host_up, "standable": standable_running(),
+                  "rate": round((self.sent - last) / (now - last_t)), "trackers": sorted(live)}
+            last, last_t = self.sent, now
+            print("@status " + json.dumps(st), flush=True)
+
+    def restart_solver(self):
+        log("restarting Standable's body solver (asked to)")
+        self.stop_host()
 
     def run(self):
         need = [READER, DRIVER_DIR / "bin/linux64/driver_legworkbridge.so"] if USE_STEAMVR else \
@@ -573,6 +594,13 @@ class Bridge:
             log("WARNING: Legwork is running too. Stop it (Ctrl+C) or VRChat gets two sets of trackers.")
         for sig in (signal.SIGTERM, signal.SIGHUP):  # SIGHUP: its terminal window was closed
             signal.signal(sig, lambda *a: sys.exit(0))
+        if not USE_STEAMVR:  # SIGUSR1: restart the body solver (the tray app's "Restart solver")
+            signal.signal(signal.SIGUSR1, lambda *a: threading.Thread(target=self.restart_solver,
+                                                                       daemon=True).start())
+        if "--status" in sys.argv:
+            import ctypes  # run by the tray app: stop when it goes away
+            ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+            threading.Thread(target=self.status_loop, daemon=True).start()
         loops = (self.guard_runtime, self.xr_loop, self.reader_loop) if USE_STEAMVR else \
             (self.xr_loop, self.host_loop)
         for target in loops:

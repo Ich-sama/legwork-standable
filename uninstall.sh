@@ -6,7 +6,12 @@ if pgrep -f "legwork-standable/bridge/standable_bridge.py" >/dev/null; then
 	echo "Legwork Standable is running; close its window first."
 	exit 1
 fi
+if pgrep -f "legwork-standable/bridge/legwork_tray.py" >/dev/null; then
+	echo "Legwork Standable is running; quit it (right-click its tray icon > Quit) first."
+	exit 1
+fi
 rm -rf "$DATA/legwork-standable"
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/legwork-standable.desktop"
 rm -f "$HOME/.local/bin/legwork-standable" "$DATA/applications/legwork-standable.desktop" \
 	"$DATA/icons/hicolor/scalable/apps/legwork-standable.svg"
 rm -f /dev/shm/legwork-standable-vr
